@@ -1,0 +1,1292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoltMap US — Offline-First EV Charging Explorer</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    .state-path {
+      fill: #e2e8f0;
+      stroke: #ffffff;
+      stroke-width: 0.9;
+      transition: fill 0.15s ease;
+    }
+    .state-path:hover { fill: #cbd5e1; }
+    .station-pin { cursor: pointer; transition: transform 0.15s ease, opacity 0.15s ease; }
+    @keyframes pulseRing {
+      0% { r: 8; opacity: 0.85; }
+      100% { r: 20; opacity: 0; }
+    }
+    .pulse-ring {
+      animation: pulseRing 1.8s ease-out infinite;
+      pointer-events: none;
+    }
+    .thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .thin-scroll::-webkit-scrollbar-track { background: transparent; }
+    .thin-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
+
+  <!-- Top Navigation & Offline/Sync Controls -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
+          <i data-lucide="zap" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight text-slate-900">VoltMap US</h1>
+            <span id="dbVersionBadge" class="text-xs font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">v2026.12.01</span>
+          </div>
+          <p class="text-xs text-slate-500 hidden sm:block">Offline-first EV charging explorer · IndexedDB + NREL AFDC live/bulk sync</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+        <!-- Online / Offline Simulator Toggle -->
+        <button id="networkToggleBtn" type="button" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100">
+          <span id="networkDot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
+          <span id="networkLabel">Online</span>
+        </button>
+
+        <!-- Open Live Sync / Import Modal -->
+        <button id="openDataModalBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors">
+          <i data-lucide="database" class="w-3.5 h-3.5"></i>
+          <span>Sync NREL / Import</span>
+        </button>
+
+        <!-- Quick Sync Updates Button -->
+        <button id="syncBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition-colors disabled:opacity-50">
+          <i data-lucide="refresh-cw" id="syncIcon" class="w-3.5 h-3.5"></i>
+          <span>Sync Updates</span>
+        </button>
+
+        <!-- Reset Demo Cache -->
+        <button id="resetCacheBtn" type="button" title="Reset local cache to baseline" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors">
+          <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+          <span class="hidden md:inline">Reset Cache</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Sync Progress Bar -->
+    <div id="syncProgressWrap" class="hidden bg-slate-100 h-1 w-full overflow-hidden">
+      <div id="syncProgressBar" class="bg-emerald-500 h-full transition-all duration-300" style="width: 0%"></div>
+    </div>
+  </header>
+
+  <!-- Data Source Modal (NREL AFDC Live API + Bulk CSV/JSON Import) -->
+  <div id="dataModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">Load Real US EV Charging Data</h2>
+          <p class="text-xs text-slate-500">Pull live stations from the US DOE NREL AFDC API or import a full bulk CSV/JSON export into IndexedDB.</p>
+        </div>
+        <button id="closeDataModalBtn" type="button" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="p-5 space-y-5">
+        <!-- Option 1: Live NREL AFDC API -->
+        <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-slate-900">1. Live NREL AFDC API Sync</h3>
+            <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">84,700+ US stations</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label for="apiStateSelect" class="block text-[11px] font-medium text-slate-600 mb-1">Region / State</label>
+              <select id="apiStateSelect" class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white">
+                <option value="ALL_DC">All US (DC Fast, up to 200)</option>
+                <option value="CA">California (CA)</option>
+                <option value="TX">Texas (TX)</option>
+                <option value="NY">New York (NY)</option>
+                <option value="FL">Florida (FL)</option>
+                <option value="WA">Washington (WA)</option>
+                <option value="CO">Colorado (CO)</option>
+                <option value="IL">Illinois (IL)</option>
+                <option value="IN">Indiana (IN)</option>
+                <option value="MA">Massachusetts (MA)</option>
+                <option value="GA">Georgia (GA)</option>
+                <option value="AZ">Arizona (AZ)</option>
+                <option value="WY">Wyoming (WY)</option>
+              </select>
+            </div>
+            <div>
+              <label for="apiKeyInput" class="block text-[11px] font-medium text-slate-600 mb-1">API Key (default: DEMO_KEY)</label>
+              <input id="apiKeyInput" type="text" value="DEMO_KEY" placeholder="DEMO_KEY or api.data.gov key" class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white font-mono" />
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-1">
+            <a href="https://developer.nlr.gov/signup/" target="_blank" rel="noopener" class="text-[11px] text-emerald-700 hover:underline font-medium">Get a free api.data.gov key →</a>
+            <button id="fetchNrelBtn" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors">
+              <i data-lucide="cloud-download" class="w-3.5 h-3.5"></i>
+              <span>Fetch &amp; Cache Locally</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Option 2: Bulk CSV / JSON Import -->
+        <div class="rounded-xl border border-dashed border-slate-300 p-4 bg-white space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-slate-900">2. Bulk CSV / JSON Import (Full 85k+ Dataset)</h3>
+            <span class="text-[11px] text-slate-500">100% client-side</span>
+          </div>
+          <p class="text-xs text-slate-500">Download the full US CSV/JSON from <a href="https://afdc.energy.gov/stations/about" target="_blank" rel="noopener" class="text-emerald-700 hover:underline font-medium">afdc.energy.gov</a> and load it here—stored in IndexedDB for full offline use.</p>
+          <div class="flex items-center gap-2 pt-1">
+            <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 cursor-pointer transition-colors">
+              <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+              <span>Choose CSV or JSON File</span>
+              <input id="bulkFileInput" type="file" accept=".csv,.json" class="hidden" />
+            </label>
+            <span id="importStatusText" class="text-xs text-slate-500"></span>
+          </div>
+        </div>
+
+        <!-- Option 3: Automatic Weekly Manifest Sync -->
+        <div class="rounded-xl border border-slate-200 p-4 bg-slate-50/70 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-slate-900">3. Auto-Sync from Hosted Manifest</h3>
+            <span class="text-[11px] text-slate-500">Weekly GitHub Actions</span>
+          </div>
+          <p class="text-xs text-slate-500">Point to your hosted <code class="font-mono bg-slate-200/70 px-1 rounded">manifest.json</code> (e.g., GitHub Pages). When online, the app checks for new weekly builds and updates IndexedDB automatically.</p>
+          <input id="manifestUrlInput" type="url" placeholder="https://username.github.io/ev-map/dist/manifest.json" class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white font-mono" />
+          <div class="flex items-center justify-between gap-2 pt-1">
+            <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+              <input id="autoSyncCheckbox" type="checkbox" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+              <span>Auto-sync on startup</span>
+            </label>
+            <button id="saveManifestSyncBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 transition-colors">
+              <span>Save &amp; Check Now</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Banner -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+
+  <!-- Main Content -->
+  <main class="max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 flex-1 flex flex-col gap-4">
+
+    <!-- KPI & Local Cache Summary Strip -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">Matching Stations</div>
+        <div class="mt-1 flex items-baseline gap-2">
+          <span id="kpiMatching" class="text-xl font-bold text-slate-900">18</span>
+          <span id="kpiTotal" class="text-xs text-slate-400">of 18 cached</span>
+        </div>
+      </div>
+      <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">DC Fast (50+ kW)</div>
+        <div class="mt-1 flex items-baseline gap-2">
+          <span id="kpiHyperFast" class="text-xl font-bold text-emerald-600">0</span>
+          <span class="text-xs text-slate-400">stations</span>
+        </div>
+      </div>
+      <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">Total Ports</div>
+        <div class="mt-1 flex items-baseline gap-2">
+          <span id="kpiPorts" class="text-xl font-bold text-slate-900">0</span>
+          <span class="text-xs text-slate-400">across selection</span>
+        </div>
+      </div>
+      <div class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+        <div class="text-xs font-medium text-slate-500">IndexedDB Cache</div>
+        <div class="mt-1 flex items-center justify-between gap-2">
+          <span id="kpiLastSync" class="text-sm font-semibold text-slate-800 truncate">Dec 1, 2026</span>
+          <span id="kpiCacheSize" class="text-xs px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">0 KB</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Filter Bar -->
+    <section class="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-center">
+        <div class="relative lg:col-span-2">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+          <input id="searchInput" type="text" placeholder="Search city, state, or station..." class="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500" />
+        </div>
+
+        <select id="networkFilter" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+          <option value="all">All Networks</option>
+        </select>
+
+        <select id="connectorFilter" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+          <option value="all">All Connectors</option>
+          <option value="NACS">NACS</option>
+          <option value="CCS">CCS</option>
+          <option value="CHAdeMO">CHAdeMO</option>
+          <option value="J1772">J1772</option>
+        </select>
+
+        <select id="speedFilter" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+          <option value="all">All Speeds</option>
+          <option value="hyper">Hyper-Fast (150+ kW)</option>
+          <option value="fast">DC Fast (50–149 kW)</option>
+          <option value="level2">Level 2 (&lt;50 kW)</option>
+        </select>
+
+        <button id="favOnlyBtn" type="button" class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors">
+          <i data-lucide="bookmark" class="w-4 h-4"></i>
+          <span>Saved Only</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Main Workspace: Map + Sidebar -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
+
+      <!-- Left: Interactive US Map -->
+      <div class="lg:col-span-7 xl:col-span-8 bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
+        <div class="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-3 text-xs text-slate-600 flex-wrap">
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span>Tesla</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>Electrify America</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>ChargePoint</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-violet-500"></span>EVgo</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>Other</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="zoomInBtn" type="button" class="p-1.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600" title="Zoom In">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+            </button>
+            <button id="zoomOutBtn" type="button" class="p-1.5 rounded-md border border-slate-200 hover:bg-slate-50 text-slate-600" title="Zoom Out">
+              <i data-lucide="minus" class="w-3.5 h-3.5"></i>
+            </button>
+            <button id="resetZoomBtn" type="button" class="px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600">Reset View</button>
+          </div>
+        </div>
+
+        <div id="mapContainer" class="relative w-full h-[340px] sm:h-[440px] lg:h-[500px] bg-slate-50 select-none overflow-hidden">
+          <svg id="usMapSvg" viewBox="0 0 975 610" class="w-full h-full"></svg>
+          <div id="mapStatusOverlay" class="hidden absolute bottom-3 left-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/90 border border-slate-200 shadow-sm text-[11px] font-medium text-slate-600">
+            <i data-lucide="wifi-off" class="w-3.5 h-3.5 text-amber-500"></i>
+            <span id="mapStatusText">Basemap offline (showing projected coordinates)</span>
+          </div>
+          <div id="mapTooltip" class="hidden absolute pointer-events-none z-20 bg-slate-900 text-white text-xs rounded-lg px-2.5 py-1.5 shadow-lg max-w-[220px]"></div>
+        </div>
+
+        <div id="stationDetailPanel" class="border-t border-slate-200 bg-slate-50/70 p-4">
+          <div class="text-xs text-slate-500 text-center py-2">Select any charging station pin on the map or in the list to view connectors, power, and offline metadata.</div>
+        </div>
+      </div>
+
+      <!-- Right: Stations List & Sync Log Tabs -->
+      <div class="lg:col-span-5 xl:col-span-4 bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden h-[560px] lg:h-auto lg:max-h-[680px]">
+        <div class="border-b border-slate-200 px-3 pt-2.5 flex gap-1">
+          <button id="tabStationsBtn" type="button" class="px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 border-emerald-600 text-emerald-700 bg-emerald-50/50">
+            Stations (<span id="tabStationCount">18</span>)
+          </button>
+          <button id="tabSyncLogBtn" type="button" class="px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 border-transparent text-slate-500 hover:text-slate-800">
+            Cache &amp; Sync Log
+          </button>
+        </div>
+
+        <div id="stationsListView" class="flex-1 overflow-y-auto thin-scroll divide-y divide-slate-100"></div>
+
+        <div id="syncLogView" class="hidden flex-1 overflow-y-auto thin-scroll p-4 space-y-3 bg-slate-50/50">
+          <div class="bg-white rounded-lg border border-slate-200 p-3">
+            <div class="text-xs font-semibold text-slate-700 mb-1">Local Cache Manifest</div>
+            <pre id="manifestPreview" class="text-[11px] font-mono text-slate-600 overflow-x-auto whitespace-pre-wrap"></pre>
+          </div>
+          <div>
+            <div class="text-xs font-semibold text-slate-700 mb-2">Sync History</div>
+            <div id="syncHistoryList" class="space-y-2"></div>
+          </div>
+        </div>
+      </div>
+
+    </section>
+  </main>
+
+  <script>
+    const BASELINE_VERSION = 'v2026.12.01';
+    const DELTA_VERSION = 'v2026.12.07';
+    const NREL_API_BASE = 'https://developer.nlr.gov/api/alt-fuel-stations/v1.json';
+    const TOPO_URL = 'https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/states-10m.json';
+
+    const BASELINE_STATIONS = [
+      { id: 'wy-cheyenne-1', name: 'Cheyenne Supercharger', address: '1400 Dell Range Blvd', city: 'Cheyenne', state: 'WY', lat: 41.16113, lon: -104.804955, network: 'Tesla', connectors: ['NACS'], maxKw: 250, portsTotal: 12, portsAvail: 9, hours: '24/7', updated: '2026-11-28', isNew: false },
+      { id: 'wy-gillette-1', name: 'Gillette Electrify America', address: '2610 S Douglas Hwy', city: 'Gillette', state: 'WY', lat: 44.28153, lon: -105.49096, network: 'Electrify America', connectors: ['CCS'], maxKw: 350, portsTotal: 4, portsAvail: 4, hours: '24/7', updated: '2026-11-25', isNew: false },
+      { id: 'ca-la-1', name: 'Downtown LA Hyper-Fast Hub', address: '800 S Figueroa St', city: 'Los Angeles', state: 'CA', lat: 34.0522, lon: -118.2437, network: 'Electrify America', connectors: ['CCS', 'CHAdeMO'], maxKw: 350, portsTotal: 10, portsAvail: 6, hours: '24/7', updated: '2026-11-30', isNew: false },
+      { id: 'ca-sf-1', name: 'Embarcadero Charging Plaza', address: '450 Embarcadero', city: 'San Francisco', state: 'CA', lat: 37.7749, lon: -122.4194, network: 'EVgo', connectors: ['CCS', 'NACS'], maxKw: 350, portsTotal: 8, portsAvail: 5, hours: '24/7', updated: '2026-11-29', isNew: false },
+      { id: 'wa-seattle-1', name: 'Seattle Waterfront Fast Charge', address: '1101 Alaskan Way', city: 'Seattle', state: 'WA', lat: 47.6062, lon: -122.3321, network: 'ChargePoint', connectors: ['CCS', 'J1772'], maxKw: 125, portsTotal: 6, portsAvail: 4, hours: '06:00–23:00', updated: '2026-11-26', isNew: false },
+      { id: 'co-denver-1', name: 'Denver Union Corridor', address: '1701 Wynkoop St', city: 'Denver', state: 'CO', lat: 39.7392, lon: -104.9903, network: 'Tesla', connectors: ['NACS'], maxKw: 250, portsTotal: 16, portsAvail: 11, hours: '24/7', updated: '2026-11-29', isNew: false },
+      { id: 'tx-austin-1', name: 'Austin Congress Ave Hub', address: '500 Congress Ave', city: 'Austin', state: 'TX', lat: 30.2672, lon: -97.7431, network: 'Tesla', connectors: ['NACS'], maxKw: 250, portsTotal: 14, portsAvail: 10, hours: '24/7', updated: '2026-11-27', isNew: false },
+      { id: 'tx-dallas-1', name: 'Dallas Uptown Supercharger', address: '2300 McKinney Ave', city: 'Dallas', state: 'TX', lat: 32.7767, lon: -96.7970, network: 'Tesla', connectors: ['NACS'], maxKw: 250, portsTotal: 12, portsAvail: 8, hours: '24/7', updated: '2026-11-24', isNew: false },
+      { id: 'tx-houston-1', name: 'Houston Galleria Station', address: '5085 Westheimer Rd', city: 'Houston', state: 'TX', lat: 29.7604, lon: -95.3698, network: 'Electrify America', connectors: ['CCS'], maxKw: 350, portsTotal: 8, portsAvail: 7, hours: '24/7', updated: '2026-11-28', isNew: false },
+      { id: 'il-chicago-1', name: 'Chicago Loop Fast Charging', address: '200 N Michigan Ave', city: 'Chicago', state: 'IL', lat: 41.8781, lon: -87.6298, network: 'EVgo', connectors: ['CCS', 'NACS'], maxKw: 350, portsTotal: 8, portsAvail: 3, hours: '24/7', updated: '2026-11-30', isNew: false },
+      { id: 'ga-atlanta-1', name: 'Atlanta Midtown Hub', address: '950 Peachtree St NE', city: 'Atlanta', state: 'GA', lat: 33.7490, lon: -84.3880, network: 'Electrify America', connectors: ['CCS'], maxKw: 350, portsTotal: 6, portsAvail: 5, hours: '24/7', updated: '2026-11-27', isNew: false },
+      { id: 'fl-miami-1', name: 'Miami Brickell Fast Charge', address: '701 S Miami Ave', city: 'Miami', state: 'FL', lat: 25.7617, lon: -80.1918, network: 'EVgo', connectors: ['CCS', 'CHAdeMO'], maxKw: 100, portsTotal: 4, portsAvail: 2, hours: '07:00–22:00', updated: '2026-11-23', isNew: false },
+      { id: 'ny-nyc-1', name: 'NYC Midtown West Plaza', address: '420 W 42nd St', city: 'New York', state: 'NY', lat: 40.7128, lon: -74.0060, network: 'ChargePoint', connectors: ['J1772', 'CCS'], maxKw: 62, portsTotal: 10, portsAvail: 6, hours: '24/7', updated: '2026-11-29', isNew: false },
+      { id: 'ma-boston-1', name: 'Boston Back Bay Garage', address: '800 Boylston St', city: 'Boston', state: 'MA', lat: 42.3601, lon: -71.0589, network: 'ChargePoint', connectors: ['J1772'], maxKw: 19, portsTotal: 14, portsAvail: 11, hours: '06:00–00:00', updated: '2026-11-21', isNew: false },
+      { id: 'dc-capitol-1', name: 'DC Capitol Crossing', address: '200 F St NW', city: 'Washington', state: 'DC', lat: 38.9072, lon: -77.0369, network: 'Electrify America', connectors: ['CCS'], maxKw: 150, portsTotal: 6, portsAvail: 4, hours: '24/7', updated: '2026-11-28', isNew: false },
+      { id: 'az-phoenix-1', name: 'Phoenix Desert Ridge', address: '21001 N Tatum Blvd', city: 'Phoenix', state: 'AZ', lat: 33.4484, lon: -112.0740, network: 'Tesla', connectors: ['NACS'], maxKw: 250, portsTotal: 16, portsAvail: 13, hours: '24/7', updated: '2026-11-29', isNew: false },
+      { id: 'nv-vegas-1', name: 'Las Vegas Strip Hub', address: '3570 S Las Vegas Blvd', city: 'Las Vegas', state: 'NV', lat: 36.1699, lon: -115.1398, network: 'Tesla', connectors: ['NACS'], maxKw: 250, portsTotal: 20, portsAvail: 14, hours: '24/7', updated: '2026-11-30', isNew: false },
+      { id: 'hi-honolulu-1', name: 'Honolulu Ala Moana Charge', address: '1450 Ala Moana Blvd', city: 'Honolulu', state: 'HI', lat: 21.3099, lon: -157.8581, network: 'ChargePoint', connectors: ['J1772', 'CCS'], maxKw: 50, portsTotal: 6, portsAvail: 5, hours: '06:00–22:00', updated: '2026-11-22', isNew: false }
+    ];
+
+    const DELTA_STATIONS = [
+      { id: 'pa-philly-1', name: 'Philadelphia Center City', address: '1500 Market St', city: 'Philadelphia', state: 'PA', lat: 39.9526, lon: -75.1652, network: 'EVgo', connectors: ['CCS', 'NACS'], maxKw: 350, portsTotal: 8, portsAvail: 7, hours: '24/7', updated: '2026-12-06', isNew: true },
+      { id: 'ca-sd-1', name: 'San Diego Gaslamp Plaza', address: '550 J St', city: 'San Diego', state: 'CA', lat: 32.7157, lon: -117.1611, network: 'Electrify America', connectors: ['CCS', 'NACS'], maxKw: 350, portsTotal: 10, portsAvail: 8, hours: '24/7', updated: '2026-12-06', isNew: true },
+      { id: 'mo-stl-1', name: 'St. Louis Arch Corridor', address: '701 Market St', city: 'St. Louis', state: 'MO', lat: 38.6273, lon: -90.1979, network: 'Tesla', connectors: ['NACS'], maxKw: 250, portsTotal: 12, portsAvail: 10, hours: '24/7', updated: '2026-12-05', isNew: true },
+      { id: 'fl-orlando-1', name: 'Orlando International Hub', address: '4951 International Dr', city: 'Orlando', state: 'FL', lat: 28.5383, lon: -81.3792, network: 'ChargePoint', connectors: ['CCS', 'J1772'], maxKw: 125, portsTotal: 8, portsAvail: 6, hours: '24/7', updated: '2026-12-07', isNew: true }
+    ];
+
+    const PREFS_KEY = 'voltmap_prefs_v2';
+    const TOPO_CACHE_KEY = 'voltmap_us_topo_v1';
+    const IDB_NAME = 'voltmap_us_db';
+    const IDB_STORE = 'stations_store';
+
+    const state = {
+      isOnline: true,
+      dbVersion: BASELINE_VERSION,
+      manifestUrl: '',
+      manifestSha: '',
+      autoSyncOnLoad: true,
+      lastSynced: 'Dec 1, 2026 · 08:00',
+      dataSource: 'Sample Baseline',
+      stations: [],
+      favorites: new Set(),
+      selectedId: null,
+      activeTab: 'stations',
+      listLimit: 100,
+      filters: { search: '', network: 'all', connector: 'all', speed: 'all', favOnly: false },
+      syncLogs: [
+        { time: 'Dec 1, 2026 · 08:00', version: BASELINE_VERSION, message: 'Initial offline bundle loaded (18 US stations).', type: 'init' }
+      ],
+      usTopology: null,
+      projection: null,
+      zoomBehavior: null,
+      svgRoot: null,
+      mapLayer: null
+    };
+
+    function getNetworkColor(network) {
+      const n = (network || '').toLowerCase();
+      if (n.includes('tesla')) return '#ef4444';
+      if (n.includes('electrify')) return '#10b981';
+      if (n.includes('chargepoint')) return '#3b82f6';
+      if (n.includes('evgo')) return '#8b5cf6';
+      return '#64748b';
+    }
+
+    // --- IndexedDB Helpers (supports 85,000+ stations offline) ---
+    function openIDB() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveStationsToIDB(stations) {
+      try {
+        const db = await openIDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(stations, 'all_stations');
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) { /* Fallback to in-memory */ }
+    }
+
+    async function loadStationsFromIDB() {
+      try {
+        const db = await openIDB();
+        return new Promise((resolve) => {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_STORE).get('all_stations');
+          req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : null);
+          req.onerror = () => resolve(null);
+        });
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function savePrefs() {
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify({
+          dbVersion: state.dbVersion,
+          manifestUrl: state.manifestUrl,
+          manifestSha: state.manifestSha,
+          autoSyncOnLoad: state.autoSyncOnLoad,
+          lastSynced: state.lastSynced,
+          dataSource: state.dataSource,
+          favorites: Array.from(state.favorites),
+          syncLogs: state.syncLogs.slice(0, 25)
+        }));
+      } catch (e) { /* Ignore */ }
+    }
+
+    function loadPrefs() {
+      try {
+        const raw = localStorage.getItem(PREFS_KEY);
+        if (!raw) return;
+        const p = JSON.parse(raw);
+        if (p.dbVersion) state.dbVersion = p.dbVersion;
+        if (typeof p.manifestUrl === 'string') state.manifestUrl = p.manifestUrl;
+        if (typeof p.manifestSha === 'string') state.manifestSha = p.manifestSha;
+        if (typeof p.autoSyncOnLoad === 'boolean') state.autoSyncOnLoad = p.autoSyncOnLoad;
+        if (p.lastSynced) state.lastSynced = p.lastSynced;
+        if (p.dataSource) state.dataSource = p.dataSource;
+        if (Array.isArray(p.favorites)) state.favorites = new Set(p.favorites);
+        if (Array.isArray(p.syncLogs)) state.syncLogs = p.syncLogs;
+      } catch (e) { /* Ignore */ }
+    }
+
+    // --- Toast Notification ---
+    function showToast(message, tone = 'info') {
+      const container = document.getElementById('toastContainer');
+      const toast = document.createElement('div');
+      const colors = tone === 'warn'
+        ? 'bg-amber-900 text-amber-50 border-amber-700'
+        : tone === 'success'
+        ? 'bg-emerald-900 text-emerald-50 border-emerald-700'
+        : 'bg-slate-900 text-white border-slate-700';
+      toast.className = `pointer-events-auto px-3.5 py-2.5 rounded-xl border shadow-lg text-xs font-medium transition-opacity duration-300 ${colors}`;
+      toast.textContent = message;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        setTimeout(() => toast.remove(), 300);
+      }, 3400);
+    }
+
+    // --- NREL Record Normalizer ---
+    function normalizeNrelStation(raw, markNew = false) {
+      const lat = parseFloat(raw.latitude);
+      const lon = parseFloat(raw.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+
+      const rawConns = Array.isArray(raw.ev_connector_types)
+        ? raw.ev_connector_types
+        : typeof raw.ev_connector_types === 'string'
+        ? raw.ev_connector_types.split(/[\s,]+/)
+        : [];
+      const connectors = [];
+      for (const c of rawConns) {
+        const up = c.toUpperCase();
+        if (up.includes('TESLA') || up === 'NACS') { if (!connectors.includes('NACS')) connectors.push('NACS'); }
+        else if (up.includes('COMBO') || up === 'CCS') { if (!connectors.includes('CCS')) connectors.push('CCS'); }
+        else if (up.includes('CHADEMO')) { if (!connectors.includes('CHAdeMO')) connectors.push('CHAdeMO'); }
+        else if (up.includes('J1772')) { if (!connectors.includes('J1772')) connectors.push('J1772'); }
+      }
+      if (connectors.length === 0) connectors.push('J1772');
+
+      const dcCount = parseInt(raw.ev_dc_fast_num, 10) || 0;
+      const l2Count = parseInt(raw.ev_level2_evse_num, 10) || 0;
+      const l1Count = parseInt(raw.ev_level1_evse_num, 10) || 0;
+      const portsTotal = Math.max(1, dcCount + l2Count + l1Count);
+      const maxKw = dcCount > 0 ? 150 : (l2Count > 0 ? 19 : 7);
+
+      let network = raw.ev_network || 'Non-Networked';
+      if (network === 'Tesla' || network === 'Tesla Destination') network = 'Tesla';
+      else if (network.toLowerCase().includes('electrify')) network = 'Electrify America';
+      else if (network.toLowerCase().includes('chargepoint')) network = 'ChargePoint';
+      else if (network.toLowerCase().includes('evgo')) network = 'EVgo';
+
+      return {
+        id: `nrel-${raw.id || `${lat.toFixed(4)}-${lon.toFixed(4)}`}`,
+        name: raw.station_name || 'EV Charging Station',
+        address: raw.street_address || '',
+        city: raw.city || '',
+        state: raw.state || '',
+        lat,
+        lon,
+        network,
+        connectors,
+        maxKw,
+        portsTotal,
+        portsAvail: portsTotal,
+        hours: raw.access_days_time || 'Public',
+        updated: (raw.date_last_confirmed || raw.updated_at || '2026-12-07').slice(0, 10),
+        isNew: markNew
+      };
+    }
+
+    // --- CSV Parser (handles quoted fields cleanly) ---
+    function parseCsvToNrelObjects(text) {
+      const lines = text.split(/\r?\n/);
+      if (lines.length < 2) return [];
+      const parseLine = (line) => {
+        const out = [];
+        let cur = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+            else { inQuotes = !inQuotes; }
+          } else if (ch === ',' && !inQuotes) {
+            out.push(cur);
+            cur = '';
+          } else {
+            cur += ch;
+          }
+        }
+        out.push(cur);
+        return out;
+      };
+
+      const headers = parseLine(lines[0]).map(h => h.trim().toLowerCase().replace(/\s+/g, '_'));
+      const idx = (names) => names.map(n => headers.indexOf(n)).find(i => i >= 0) ?? -1;
+
+      const iId = idx(['id']);
+      const iName = idx(['station_name']);
+      const iAddr = idx(['street_address']);
+      const iCity = idx(['city']);
+      const iState = idx(['state']);
+      const iLat = idx(['latitude']);
+      const iLon = idx(['longitude']);
+      const iNet = idx(['ev_network']);
+      const iConn = idx(['ev_connector_types']);
+      const iDc = idx(['ev_dc_fast_num']);
+      const iL2 = idx(['ev_level2_evse_num']);
+      const iL1 = idx(['ev_level1_evse_num']);
+      const iHours = idx(['access_days_time']);
+      const iDate = idx(['date_last_confirmed', 'updated_at']);
+
+      const records = [];
+      for (let r = 1; r < lines.length; r++) {
+        if (!lines[r].trim()) continue;
+        const cols = parseLine(lines[r]);
+        const obj = {
+          id: iId >= 0 ? cols[iId] : r,
+          station_name: iName >= 0 ? cols[iName] : 'EV Station',
+          street_address: iAddr >= 0 ? cols[iAddr] : '',
+          city: iCity >= 0 ? cols[iCity] : '',
+          state: iState >= 0 ? cols[iState] : '',
+          latitude: iLat >= 0 ? cols[iLat] : '',
+          longitude: iLon >= 0 ? cols[iLon] : '',
+          ev_network: iNet >= 0 ? cols[iNet] : 'Non-Networked',
+          ev_connector_types: iConn >= 0 ? cols[iConn] : '',
+          ev_dc_fast_num: iDc >= 0 ? cols[iDc] : '0',
+          ev_level2_evse_num: iL2 >= 0 ? cols[iL2] : '0',
+          ev_level1_evse_num: iL1 >= 0 ? cols[iL1] : '0',
+          access_days_time: iHours >= 0 ? cols[iHours] : 'Public',
+          date_last_confirmed: iDate >= 0 ? cols[iDate] : '2026-12-07'
+        };
+        const norm = normalizeNrelStation(obj, false);
+        if (norm) records.push(norm);
+      }
+      return records;
+    }
+
+    // --- Filtering & Network Options ---
+    function updateNetworkDropdown() {
+      const sel = document.getElementById('networkFilter');
+      const current = sel.value;
+      const counts = new Map();
+      for (const s of state.stations) {
+        counts.set(s.network, (counts.get(s.network) || 0) + 1);
+      }
+      const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 20);
+      sel.innerHTML = `<option value="all">All Networks (${state.stations.length.toLocaleString()})</option>` +
+        sorted.map(([net, cnt]) => `<option value="${net}">${net} (${cnt.toLocaleString()})</option>`).join('');
+      if (Array.from(sel.options).some(o => o.value === current)) sel.value = current;
+    }
+
+    function getFilteredStations() {
+      const q = state.filters.search.trim().toLowerCase();
+      return state.stations.filter(s => {
+        if (q) {
+          const hay = `${s.name} ${s.city} ${s.state} ${s.address} ${s.network}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (state.filters.network !== 'all' && s.network !== state.filters.network) return false;
+        if (state.filters.connector !== 'all' && !s.connectors.includes(state.filters.connector)) return false;
+        if (state.filters.speed === 'hyper' && s.maxKw < 150) return false;
+        if (state.filters.speed === 'fast' && (s.maxKw < 50 || s.maxKw >= 150)) return false;
+        if (state.filters.speed === 'level2' && s.maxKw >= 50) return false;
+        if (state.filters.favOnly && !state.favorites.has(s.id)) return false;
+        return true;
+      });
+    }
+
+    // --- Render KPIs & Header ---
+    function renderHeaderAndKpis(filtered) {
+      document.getElementById('dbVersionBadge').textContent = state.dbVersion;
+      document.getElementById('kpiMatching').textContent = filtered.length.toLocaleString();
+      document.getElementById('kpiTotal').textContent = `of ${state.stations.length.toLocaleString()} cached`;
+      document.getElementById('kpiHyperFast').textContent = filtered.filter(s => s.maxKw >= 50).length.toLocaleString();
+      document.getElementById('kpiPorts').textContent = filtered.reduce((acc, s) => acc + s.portsTotal, 0).toLocaleString();
+      document.getElementById('kpiLastSync').textContent = state.lastSynced;
+      document.getElementById('tabStationCount').textContent = filtered.length.toLocaleString();
+
+      const approxBytes = state.stations.length * 290;
+      document.getElementById('kpiCacheSize').textContent = approxBytes > 1024 * 1024
+        ? `${(approxBytes / (1024 * 1024)).toFixed(1)} MB`
+        : `${(approxBytes / 1024).toFixed(1)} KB`;
+
+      const toggleBtn = document.getElementById('networkToggleBtn');
+      const dot = document.getElementById('networkDot');
+      const label = document.getElementById('networkLabel');
+      if (state.isOnline) {
+        toggleBtn.className = 'inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        label.textContent = 'Online';
+      } else {
+        toggleBtn.className = 'inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100';
+        dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+        label.textContent = 'Offline (Cached)';
+      }
+
+      const favBtn = document.getElementById('favOnlyBtn');
+      favBtn.className = state.filters.favOnly
+        ? 'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-amber-300 bg-amber-50 text-amber-800 transition-colors'
+        : 'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 transition-colors';
+    }
+
+    // --- Render Station List (paginated for large datasets) ---
+    function renderStationList(filtered) {
+      const container = document.getElementById('stationsListView');
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="p-8 text-center text-slate-500">
+            <p class="text-sm font-medium text-slate-700">No stations match your filters</p>
+            <p class="text-xs mt-1">Try clearing the search or switching connector/network filters.</p>
+          </div>`;
+        return;
+      }
+
+      const slice = filtered.slice(0, state.listLimit);
+      let html = slice.map(s => {
+        const isSelected = state.selectedId === s.id;
+        const isFav = state.favorites.has(s.id);
+        const netColor = getNetworkColor(s.network);
+        return `
+          <div data-station-id="${s.id}" class="station-row p-3.5 cursor-pointer transition-colors ${isSelected ? 'bg-emerald-50/70' : 'hover:bg-slate-50'}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${netColor}"></span>
+                  <h3 class="text-sm font-semibold text-slate-900 truncate">${s.name}</h3>
+                  ${s.isNew ? '<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">NEW</span>' : ''}
+                </div>
+                <p class="text-xs text-slate-500 mt-0.5 truncate">${s.city}, ${s.state} · ${s.network}</p>
+              </div>
+              <button type="button" data-fav-id="${s.id}" class="fav-toggle p-1 rounded-md hover:bg-slate-200/70 text-slate-400 ${isFav ? 'text-amber-500' : ''}" title="Save station">
+                <svg class="w-4 h-4 ${isFav ? 'fill-amber-400 text-amber-500' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+              </button>
+            </div>
+            <div class="mt-2 flex items-center justify-between text-xs">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${s.connectors.map(c => `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">${c}</span>`).join('')}
+                <span class="font-semibold text-slate-700">${s.maxKw} kW</span>
+              </div>
+              <span class="text-emerald-700 font-medium">${s.portsTotal} ports</span>
+            </div>
+          </div>`;
+      }).join('');
+
+      if (filtered.length > slice.length) {
+        html += `
+          <div class="p-3 text-center bg-slate-50">
+            <button id="loadMoreBtn" type="button" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100">
+              Show more (${slice.length} of ${filtered.length.toLocaleString()})
+            </button>
+          </div>`;
+      }
+      container.innerHTML = html;
+    }
+
+    // --- Render Station Detail Panel ---
+    function renderDetailPanel() {
+      const panel = document.getElementById('stationDetailPanel');
+      const s = state.stations.find(item => item.id === state.selectedId);
+      if (!s) {
+        panel.innerHTML = '<div class="text-xs text-slate-500 text-center py-2">Select any charging station pin on the map or in the list to view connectors, power, and offline metadata.</div>';
+        return;
+      }
+      const isFav = state.favorites.has(s.id);
+      const netColor = getNetworkColor(s.network);
+      panel.innerHTML = `
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="w-3 h-3 rounded-full" style="background:${netColor}"></span>
+              <h2 class="text-base font-bold text-slate-900">${s.name}</h2>
+              <span class="text-xs font-medium px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700">${s.network}</span>
+            </div>
+            <p class="text-xs text-slate-600 mt-1">${s.address}, ${s.city}, ${s.state} · <span class="font-mono text-slate-500">${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}</span></p>
+          </div>
+          <button type="button" data-fav-detail="${s.id}" class="detail-fav-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors self-start sm:self-auto ${isFav ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'}">
+            <span>${isFav ? 'Saved Offline' : 'Save Station'}</span>
+          </button>
+        </div>
+        <div class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div class="bg-white rounded-lg border border-slate-200 px-3 py-2">
+            <div class="text-slate-400">Connectors</div>
+            <div class="font-semibold text-slate-800 mt-0.5">${s.connectors.join(', ')}</div>
+          </div>
+          <div class="bg-white rounded-lg border border-slate-200 px-3 py-2">
+            <div class="text-slate-400">Max Power</div>
+            <div class="font-semibold text-slate-800 mt-0.5">${s.maxKw} kW</div>
+          </div>
+          <div class="bg-white rounded-lg border border-slate-200 px-3 py-2">
+            <div class="text-slate-400">Total Ports</div>
+            <div class="font-semibold text-emerald-700 mt-0.5">${s.portsTotal} ports</div>
+          </div>
+          <div class="bg-white rounded-lg border border-slate-200 px-3 py-2">
+            <div class="text-slate-400">Hours / Updated</div>
+            <div class="font-semibold text-slate-800 mt-0.5 truncate" title="${s.hours}">${s.hours} · ${s.updated}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- Render Sync Log ---
+    function renderSyncLog() {
+      const manifest = {
+        source: state.dataSource,
+        storage_engine: 'IndexedDB (voltmap_us_db)',
+        version: state.dbVersion,
+        station_count: state.stations.length,
+        last_synced: state.lastSynced,
+        offline_mode: !state.isOnline
+      };
+      document.getElementById('manifestPreview').textContent = JSON.stringify(manifest, null, 2);
+
+      document.getElementById('syncHistoryList').innerHTML = state.syncLogs.map(log => `
+        <div class="bg-white rounded-lg border border-slate-200 p-2.5 text-xs">
+          <div class="flex items-center justify-between text-slate-400 mb-0.5">
+            <span>${log.time}</span>
+            <span class="font-mono font-semibold text-slate-600">${log.version}</span>
+          </div>
+          <p class="text-slate-700">${log.message}</p>
+        </div>
+      `).join('');
+    }
+
+    // --- D3 US Map Initialization & Pin Rendering ---
+    async function initMap() {
+      const overlay = document.getElementById('mapStatusOverlay');
+      const statusText = document.getElementById('mapStatusText');
+      const svg = d3.select('#usMapSvg');
+      state.svgRoot = svg;
+
+      const g = svg.append('g').attr('id', 'mapZoomLayer');
+      state.mapLayer = g;
+      g.append('g').attr('id', 'graticuleLayer');
+      g.append('g').attr('id', 'statesLayer');
+      g.append('g').attr('id', 'pinsLayer');
+
+      state.projection = d3.geoAlbersUsa().scale(1280).translate([487.5, 305]);
+      const path = d3.geoPath().projection(state.projection);
+
+      g.select('#graticuleLayer')
+        .append('path')
+        .datum(d3.geoGraticule10())
+        .attr('d', path)
+        .attr('fill', 'none')
+        .attr('stroke', '#e2e8f0')
+        .attr('stroke-width', 0.6)
+        .attr('stroke-dasharray', '2 3');
+
+      renderMapPins(getFilteredStations());
+
+      state.zoomBehavior = d3.zoom()
+        .scaleExtent([1, 12])
+        .on('zoom', (event) => g.attr('transform', event.transform));
+      svg.call(state.zoomBehavior);
+
+      let topo = null;
+      try {
+        const cachedTopo = localStorage.getItem(TOPO_CACHE_KEY);
+        if (cachedTopo) topo = JSON.parse(cachedTopo);
+      } catch (e) { /* Ignore */ }
+
+      if (!topo) {
+        if (!state.isOnline) {
+          overlay.classList.remove('hidden');
+          statusText.textContent = 'Basemap uncached (offline) — showing projected station pins';
+          return;
+        }
+        try {
+          const res = await fetch(TOPO_URL);
+          if (!res.ok) throw new Error('Network error');
+          topo = await res.json();
+          try { localStorage.setItem(TOPO_CACHE_KEY, JSON.stringify(topo)); } catch (e) { /* Ignore */ }
+        } catch (err) {
+          overlay.classList.remove('hidden');
+          statusText.textContent = 'Basemap unavailable — showing projected station pins';
+          return;
+        }
+      }
+
+      overlay.classList.add('hidden');
+      state.usTopology = topo;
+      const statesGeo = topojson.feature(topo, topo.objects.states).features;
+      g.select('#statesLayer')
+        .selectAll('path')
+        .data(statesGeo)
+        .join('path')
+        .attr('class', 'state-path')
+        .attr('d', path);
+    }
+
+    function renderMapPins(filtered) {
+      if (!state.mapLayer || !state.projection) return;
+      const pinsLayer = state.mapLayer.select('#pinsLayer');
+      const tooltip = document.getElementById('mapTooltip');
+      const mapContainer = document.getElementById('mapContainer');
+
+      // Cap rendered SVG pins at 1,500 for smooth 60fps zoom/pan if user imports 85k stations
+      const renderSlice = filtered.slice(0, 1500);
+      const projected = renderSlice
+        .map(s => {
+          const coords = state.projection([s.lon, s.lat]);
+          return coords ? { ...s, x: coords[0], y: coords[1] } : null;
+        })
+        .filter(Boolean);
+
+      const groups = pinsLayer
+        .selectAll('g.station-pin')
+        .data(projected, d => d.id)
+        .join(enter => {
+          const g = enter.append('g').attr('class', 'station-pin');
+          g.append('circle').attr('class', 'pulse-circle');
+          g.append('circle').attr('class', 'selection-ring');
+          g.append('circle').attr('class', 'pin-dot');
+          return g;
+        });
+
+      groups.attr('transform', d => `translate(${d.x},${d.y})`);
+
+      groups.select('.pulse-circle')
+        .attr('class', d => d.isNew ? 'pulse-circle pulse-ring' : 'pulse-circle')
+        .attr('r', 8)
+        .attr('fill', 'none')
+        .attr('stroke', '#10b981')
+        .attr('stroke-width', 2)
+        .style('display', d => d.isNew ? 'block' : 'none');
+
+      groups.select('.selection-ring')
+        .attr('r', 11)
+        .attr('fill', 'none')
+        .attr('stroke', '#0f172a')
+        .attr('stroke-width', 2)
+        .style('display', d => state.selectedId === d.id ? 'block' : 'none');
+
+      const pinRadius = projected.length > 300 ? 3.5 : 5.5;
+      groups.select('.pin-dot')
+        .attr('r', d => d.maxKw >= 150 ? pinRadius + 1 : pinRadius)
+        .attr('fill', d => getNetworkColor(d.network))
+        .attr('stroke', '#ffffff')
+        .attr('stroke-width', projected.length > 300 ? 0.8 : 1.5);
+
+      groups
+        .on('mouseenter', (event, d) => {
+          const rect = mapContainer.getBoundingClientRect();
+          tooltip.innerHTML = `<div class="font-semibold">${d.name}</div><div class="text-slate-300">${d.city}, ${d.state} · ${d.network}</div>`;
+          tooltip.style.left = `${Math.min(event.clientX - rect.left + 12, rect.width - 210)}px`;
+          tooltip.style.top = `${Math.max(event.clientY - rect.top - 42, 8)}px`;
+          tooltip.classList.remove('hidden');
+        })
+        .on('mouseleave', () => tooltip.classList.add('hidden'))
+        .on('click', (event, d) => {
+          event.stopPropagation();
+          selectStation(d.id);
+        });
+    }
+
+    // --- Live NREL AFDC Fetch ---
+    async function fetchFromNrelApi() {
+      if (!state.isOnline) {
+        showToast('Switch back Online to fetch live NREL AFDC stations.', 'warn');
+        return;
+      }
+      const region = document.getElementById('apiStateSelect').value;
+      const apiKey = (document.getElementById('apiKeyInput').value || 'DEMO_KEY').trim();
+      const btn = document.getElementById('fetchNrelBtn');
+      const wrap = document.getElementById('syncProgressWrap');
+      const bar = document.getElementById('syncProgressBar');
+
+      btn.disabled = true;
+      wrap.classList.remove('hidden');
+      bar.style.width = '30%';
+
+      let url = `${NREL_API_BASE}?api_key=${encodeURIComponent(apiKey)}&fuel_type=ELEC&country=US&access=public&status=E&limit=200`;
+      if (region === 'ALL_DC') {
+        url += '&ev_charging_level=dc_fast';
+      } else {
+        url += `&state=${encodeURIComponent(region)}`;
+      }
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        bar.style.width = '75%';
+        const data = await res.json();
+        const rawList = Array.isArray(data.fuel_stations) ? data.fuel_stations : [];
+        const normalized = rawList.map(r => normalizeNrelStation(r, false)).filter(Boolean);
+        if (normalized.length === 0) throw new Error('No stations returned');
+
+        state.stations = normalized;
+        state.dbVersion = `NREL-${region}`;
+        state.dataSource = `NREL AFDC Live API (${region})`;
+        state.lastSynced = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        state.selectedId = null;
+        state.listLimit = 100;
+        state.syncLogs.unshift({
+          time: state.lastSynced,
+          version: state.dbVersion,
+          message: `Fetched ${normalized.length.toLocaleString()} live stations from NREL AFDC (${data.total_results?.toLocaleString() || normalized.length} total in region) and saved to IndexedDB.`,
+          type: 'success'
+        });
+
+        await saveStationsToIDB(state.stations);
+        savePrefs();
+        updateNetworkDropdown();
+        renderAll();
+        document.getElementById('dataModal').classList.add('hidden');
+        showToast(`Cached ${normalized.length} live NREL stations (${region}) to IndexedDB!`, 'success');
+      } catch (err) {
+        showToast(`NREL API error: ${err.message}. Check your API key or try bulk CSV import.`, 'warn');
+      } finally {
+        bar.style.width = '100%';
+        setTimeout(() => {
+          wrap.classList.add('hidden');
+          bar.style.width = '0%';
+          btn.disabled = false;
+        }, 250);
+      }
+    }
+
+    // --- Bulk CSV / JSON Import ---
+    async function handleBulkImport(file) {
+      if (!file) return;
+      const statusEl = document.getElementById('importStatusText');
+      statusEl.textContent = `Parsing ${file.name}...`;
+      try {
+        const text = await file.text();
+        let parsed = [];
+        if (file.name.toLowerCase().endsWith('.json')) {
+          const json = JSON.parse(text);
+          const arr = Array.isArray(json) ? json : (json.fuel_stations || []);
+          parsed = arr.map(r => normalizeNrelStation(r, false)).filter(Boolean);
+        } else {
+          parsed = parseCsvToNrelObjects(text);
+        }
+
+        if (parsed.length === 0) throw new Error('No valid station rows found');
+
+        state.stations = parsed;
+        state.dbVersion = `BULK-${parsed.length}`;
+        state.dataSource = `Bulk File (${file.name})`;
+        state.lastSynced = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        state.selectedId = null;
+        state.listLimit = 100;
+        state.syncLogs.unshift({
+          time: state.lastSynced,
+          version: state.dbVersion,
+          message: `Imported ${parsed.length.toLocaleString()} stations from ${file.name} into IndexedDB.`,
+          type: 'success'
+        });
+
+        await saveStationsToIDB(state.stations);
+        savePrefs();
+        updateNetworkDropdown();
+        renderAll();
+        statusEl.textContent = '';
+        document.getElementById('dataModal').classList.add('hidden');
+        showToast(`Imported ${parsed.length.toLocaleString()} stations into offline IndexedDB!`, 'success');
+      } catch (err) {
+        statusEl.textContent = `Import failed: ${err.message}`;
+        showToast(`Could not parse ${file.name}: ${err.message}`, 'warn');
+      }
+    }
+
+    // --- Actions ---
+    function selectStation(id) {
+      state.selectedId = id;
+      renderAll();
+    }
+
+    function toggleFavorite(id) {
+      if (state.favorites.has(id)) {
+        state.favorites.delete(id);
+        showToast('Removed from saved stations');
+      } else {
+        state.favorites.add(id);
+        showToast('Saved station for quick offline access', 'success');
+      }
+      savePrefs();
+      renderAll();
+    }
+
+    async function checkRemoteManifest(silent = false) {
+      if (!state.isOnline || !state.manifestUrl) return false;
+      const wrap = document.getElementById('syncProgressWrap');
+      const bar = document.getElementById('syncProgressBar');
+      try {
+        wrap.classList.remove('hidden');
+        bar.style.width = '25%';
+        const res = await fetch(state.manifestUrl, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`Manifest HTTP ${res.status}`);
+        const manifest = await res.json();
+        const remoteSha = manifest.files?.json?.sha256 || '';
+        const remoteVer = manifest.version || 'remote';
+
+        if (remoteSha && remoteSha === state.manifestSha) {
+          if (!silent) showToast(`Already up to date (${remoteVer}).`);
+          return true;
+        }
+
+        bar.style.width = '55%';
+        const jsonRel = manifest.files?.json?.filename || 'ev_stations_us.json';
+        const dataUrl = new URL(jsonRel, state.manifestUrl).toString();
+        const dataRes = await fetch(dataUrl, { cache: 'no-store' });
+        if (!dataRes.ok) throw new Error(`Dataset HTTP ${dataRes.status}`);
+        const rawArr = await dataRes.json();
+        const normalized = (Array.isArray(rawArr) ? rawArr : []).map(r => normalizeNrelStation(r, false)).filter(Boolean);
+        if (normalized.length === 0) throw new Error('Manifest dataset was empty');
+
+        bar.style.width = '90%';
+        state.stations = normalized;
+        state.dbVersion = remoteVer;
+        state.manifestSha = remoteSha;
+        state.dataSource = `Auto-Synced Manifest (${remoteVer})`;
+        state.lastSynced = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        state.selectedId = null;
+        state.listLimit = 100;
+        state.syncLogs.unshift({
+          time: state.lastSynced,
+          version: remoteVer,
+          message: `Auto-synced ${normalized.length.toLocaleString()} stations from hosted manifest.json.`,
+          type: 'success'
+        });
+
+        await saveStationsToIDB(state.stations);
+        savePrefs();
+        updateNetworkDropdown();
+        renderAll();
+        showToast(`Auto-synced ${normalized.length.toLocaleString()} stations (${remoteVer})!`, 'success');
+        return true;
+      } catch (err) {
+        if (!silent) showToast(`Manifest sync error: ${err.message}`, 'warn');
+        return false;
+      } finally {
+        bar.style.width = '100%';
+        setTimeout(() => { wrap.classList.add('hidden'); bar.style.width = '0%'; }, 250);
+      }
+    }
+
+    async function runSimulatedSync() {
+      if (!state.isOnline) {
+        state.syncLogs.unshift({
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          version: state.dbVersion,
+          message: 'Sync skipped: device is in Offline mode. Serving local IndexedDB cache.',
+          type: 'warn'
+        });
+        savePrefs();
+        renderSyncLog();
+        showToast('Offline mode: Sync deferred until you are back online.', 'warn');
+        return;
+      }
+
+      if (state.manifestUrl) {
+        await checkRemoteManifest(false);
+        return;
+      }
+
+      if (state.dbVersion !== BASELINE_VERSION) {
+        await fetchFromNrelApi();
+        return;
+      }
+
+      const syncBtn = document.getElementById('syncBtn');
+      const syncIcon = document.getElementById('syncIcon');
+      const wrap = document.getElementById('syncProgressWrap');
+      const bar = document.getElementById('syncProgressBar');
+
+      syncBtn.disabled = true;
+      syncIcon.classList.add('animate-spin');
+      wrap.classList.remove('hidden');
+      bar.style.width = '30%';
+
+      setTimeout(async () => {
+        bar.style.width = '100%';
+        const existingIds = new Set(state.stations.map(s => s.id));
+        const added = DELTA_STATIONS.filter(s => !existingIds.has(s.id)).map(s => ({ ...s }));
+        state.stations = [...added, ...state.stations];
+        state.dbVersion = DELTA_VERSION;
+        state.lastSynced = 'Dec 7, 2026 · 13:11';
+        state.syncLogs.unshift({
+          time: state.lastSynced,
+          version: DELTA_VERSION,
+          message: `Demo delta applied: +${added.length} new stations cached. Use "Sync NREL / Import" for full live data.`,
+          type: 'success'
+        });
+        await saveStationsToIDB(state.stations);
+        savePrefs();
+        updateNetworkDropdown();
+        renderAll();
+        showToast(`Synced ${DELTA_VERSION}: +${added.length} stations added!`, 'success');
+        setTimeout(() => {
+          wrap.classList.add('hidden');
+          bar.style.width = '0%';
+          syncBtn.disabled = false;
+          syncIcon.classList.remove('animate-spin');
+        }, 250);
+      }, 650);
+    }
+
+    async function resetDemoCache() {
+      state.dbVersion = BASELINE_VERSION;
+      state.dataSource = 'Sample Baseline';
+      state.lastSynced = 'Dec 1, 2026 · 08:00';
+      state.stations = BASELINE_STATIONS.map(s => ({ ...s }));
+      state.selectedId = null;
+      state.listLimit = 100;
+      state.syncLogs = [
+        { time: 'Dec 1, 2026 · 08:00', version: BASELINE_VERSION, message: 'Cache reset to initial offline bundle (18 US stations).', type: 'init' }
+      ];
+      await saveStationsToIDB(state.stations);
+      savePrefs();
+      updateNetworkDropdown();
+      renderAll();
+      showToast('Local IndexedDB cache reset to baseline.');
+    }
+
+    function renderAll() {
+      const filtered = getFilteredStations();
+      renderHeaderAndKpis(filtered);
+      renderStationList(filtered);
+      renderDetailPanel();
+      renderSyncLog();
+      renderMapPins(filtered);
+    }
+
+    // --- Init ---
+    document.addEventListener('DOMContentLoaded', async () => {
+      loadPrefs();
+      const idbStations = await loadStationsFromIDB();
+      state.stations = (idbStations && idbStations.length > 0) ? idbStations : BASELINE_STATIONS.map(s => ({ ...s }));
+
+      document.getElementById('networkToggleBtn').addEventListener('click', () => {
+        state.isOnline = !state.isOnline;
+        renderAll();
+        showToast(
+          state.isOnline ? 'Back Online: Live NREL sync enabled.' : 'Offline Mode: Running entirely from IndexedDB cache.',
+          state.isOnline ? 'success' : 'warn'
+        );
+        if (state.isOnline && !state.usTopology) initMap();
+      });
+
+      document.getElementById('openDataModalBtn').addEventListener('click', () => {
+        document.getElementById('dataModal').classList.remove('hidden');
+      });
+      document.getElementById('closeDataModalBtn').addEventListener('click', () => {
+        document.getElementById('dataModal').classList.add('hidden');
+      });
+      document.getElementById('manifestUrlInput').value = state.manifestUrl;
+      document.getElementById('autoSyncCheckbox').checked = state.autoSyncOnLoad;
+      document.getElementById('saveManifestSyncBtn').addEventListener('click', async () => {
+        state.manifestUrl = document.getElementById('manifestUrlInput').value.trim();
+        state.autoSyncOnLoad = document.getElementById('autoSyncCheckbox').checked;
+        savePrefs();
+        if (!state.manifestUrl) {
+          showToast('Cleared remote manifest URL.');
+          return;
+        }
+        document.getElementById('dataModal').classList.add('hidden');
+        await checkRemoteManifest(false);
+      });
+
+      document.getElementById('fetchNrelBtn').addEventListener('click', fetchFromNrelApi);
+      document.getElementById('bulkFileInput').addEventListener('change', (e) => handleBulkImport(e.target.files[0]));
+
+      document.getElementById('syncBtn').addEventListener('click', runSimulatedSync);
+      document.getElementById('resetCacheBtn').addEventListener('click', resetDemoCache);
+
+      document.getElementById('searchInput').addEventListener('input', (e) => { state.filters.search = e.target.value; state.listLimit = 100; renderAll(); });
+      document.getElementById('networkFilter').addEventListener('change', (e) => { state.filters.network = e.target.value; state.listLimit = 100; renderAll(); });
+      document.getElementById('connectorFilter').addEventListener('change', (e) => { state.filters.connector = e.target.value; state.listLimit = 100; renderAll(); });
+      document.getElementById('speedFilter').addEventListener('change', (e) => { state.filters.speed = e.target.value; state.listLimit = 100; renderAll(); });
+      document.getElementById('favOnlyBtn').addEventListener('click', () => { state.filters.favOnly = !state.filters.favOnly; state.listLimit = 100; renderAll(); });
+
+      document.getElementById('tabStationsBtn').addEventListener('click', () => {
+        state.activeTab = 'stations';
+        document.getElementById('stationsListView').classList.remove('hidden');
+        document.getElementById('syncLogView').classList.add('hidden');
+        document.getElementById('tabStationsBtn').className = 'px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 border-emerald-600 text-emerald-700 bg-emerald-50/50';
+        document.getElementById('tabSyncLogBtn').className = 'px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 border-transparent text-slate-500 hover:text-slate-800';
+      });
+      document.getElementById('tabSyncLogBtn').addEventListener('click', () => {
+        state.activeTab = 'synclog';
+        document.getElementById('stationsListView').classList.add('hidden');
+        document.getElementById('syncLogView').classList.remove('hidden');
+        document.getElementById('tabSyncLogBtn').className = 'px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 border-emerald-600 text-emerald-700 bg-emerald-50/50';
+        document.getElementById('tabStationsBtn').className = 'px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 border-transparent text-slate-500 hover:text-slate-800';
+      });
+
+      document.getElementById('stationsListView').addEventListener('click', (e) => {
+        if (e.target.closest('#loadMoreBtn')) {
+          state.listLimit += 100;
+          renderAll();
+          return;
+        }
+        const favBtn = e.target.closest('.fav-toggle');
+        if (favBtn) {
+          e.stopPropagation();
+          toggleFavorite(favBtn.getAttribute('data-fav-id'));
+          return;
+        }
+        const row = e.target.closest('.station-row');
+        if (row) selectStation(row.getAttribute('data-station-id'));
+      });
+
+      document.getElementById('stationDetailPanel').addEventListener('click', (e) => {
+        const btn = e.target.closest('.detail-fav-btn');
+        if (btn) toggleFavorite(btn.getAttribute('data-fav-detail'));
+      });
+
+      document.getElementById('zoomInBtn').addEventListener('click', () => {
+        if (state.svgRoot && state.zoomBehavior) state.svgRoot.transition().duration(250).call(state.zoomBehavior.scaleBy, 1.5);
+      });
+      document.getElementById('zoomOutBtn').addEventListener('click', () => {
+        if (state.svgRoot && state.zoomBehavior) state.svgRoot.transition().duration(250).call(state.zoomBehavior.scaleBy, 0.67);
+      });
+      document.getElementById('resetZoomBtn').addEventListener('click', () => {
+        if (state.svgRoot && state.zoomBehavior) state.svgRoot.transition().duration(300).call(state.zoomBehavior.transform, d3.zoomIdentity);
+      });
+
+      if (window.lucide) lucide.createIcons();
+      updateNetworkDropdown();
+      renderAll();
+      initMap();
+      if (state.isOnline && state.manifestUrl && state.autoSyncOnLoad) {
+        checkRemoteManifest(true);
+      }
+    });
+  </script>
+</body>
+</html>
