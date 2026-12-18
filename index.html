@@ -275,6 +275,8 @@
 
         <div id="mapContainer" class="relative w-full h-[340px] sm:h-[440px] lg:h-[500px] bg-slate-50 select-none overflow-hidden">
           <svg id="usMapSvg" viewBox="0 0 975 610" class="w-full h-full"></svg>
+          <canvas id="pinsCanvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+          <div id="mapPinCountBadge" class="absolute bottom-3 right-3 z-10 px-2.5 py-1 rounded-full bg-white/90 border border-slate-200 shadow-sm text-[11px] font-medium text-slate-600 pointer-events-none">0 pins</div>
           <div id="mapStatusOverlay" class="hidden absolute bottom-3 left-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/90 border border-slate-200 shadow-sm text-[11px] font-medium text-slate-600">
             <i data-lucide="wifi-off" class="w-3.5 h-3.5 text-amber-500"></i>
             <span id="mapStatusText">Basemap offline (showing projected coordinates)</span>
@@ -374,6 +376,8 @@
       usTopology: null,
       projection: null,
       zoomBehavior: null,
+      zoomTransform: d3.zoomIdentity,
+      lastRenderedPoints: [],
       svgRoot: null,
       mapLayer: null
     };
@@ -812,9 +816,16 @@
       renderMapPins(getFilteredStations());
 
       state.zoomBehavior = d3.zoom()
-        .scaleExtent([1, 12])
-        .on('zoom', (event) => g.attr('transform', event.transform));
+        .scaleExtent([1, 20])
+        .on('zoom', (event) => {
+          state.zoomTransform = event.transform;
+          g.attr('transform', event.transform);
+          drawPinsCanvas();
+        });
       svg.call(state.zoomBehavior);
+
+      setupCanvasHitTesting();
+      window.addEventListener('resize', () => drawPinsCanvas());
 
       let topo = null;
       try {
@@ -851,69 +862,191 @@
         .attr('d', path);
     }
 
-    function renderMapPins(filtered) {
-      if (!state.mapLayer || !state.projection) return;
-      const pinsLayer = state.mapLayer.select('#pinsLayer');
+    function getSvgToScreenTransform(width, height) {
+      // Matches SVG viewBox="0 0 975 610" with default preserveAspectRatio="xMidYMid meet"
+      const vbW = 975;
+      const vbH = 610;
+      const scale = Math.min(width / vbW, height / vbH);
+      const offsetX = (width - vbW * scale) / 2;
+      const offsetY = (height - vbH * scale) / 2;
+      return { scale, offsetX, offsetY };
+    }
+
+    function drawPinsCanvas() {
+      const canvas = document.getElementById('pinsCanvas');
+      if (!canvas) return;
+      const container = document.getElementById('mapContainer');
+      const rect = container.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+
+      const dpr = window.devicePixelRatio || 1;
+      const targetW = Math.round(rect.width * dpr);
+      const targetH = Math.round(rect.height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+
+      const points = state.lastRenderedPoints || [];
+      if (points.length === 0) return;
+
+      const { scale: vbScale, offsetX, offsetY } = getSvgToScreenTransform(rect.width, rect.height);
+      const t = state.zoomTransform || d3.zoomIdentity;
+      const k = t.k;
+      const isDense = points.length > 3000 && k < 3;
+      const baseR = isDense ? 1.8 : (points.length > 500 && k < 2 ? 2.6 : 4.5);
+      const drawStroke = !isDense;
+      let selectedPt = null;
+
+      ctx.globalAlpha = isDense ? 0.68 : 0.92;
+      ctx.lineWidth = isDense ? 0 : 1.1;
+      ctx.strokeStyle = '#ffffff';
+
+      for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        const sx = (p.px * k + t.x) * vbScale + offsetX;
+        const sy = (p.py * k + t.y) * vbScale + offsetY;
+        if (sx < -12 || sx > rect.width + 12 || sy < -12 || sy > rect.height + 12) continue;
+
+        if (p.id === state.selectedId) {
+          selectedPt = { p, sx, sy };
+          continue;
+        }
+
+        const r = p.maxKw >= 150 ? baseR + 0.6 : baseR;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+        if (drawStroke) ctx.stroke();
+
+        if (p.isNew) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, r + 3.5, 0, Math.PI * 2);
+          ctx.strokeStyle = '#10b981';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.1;
+        }
+      }
+
+      // Draw selected station on top with bold highlight ring
+      if (selectedPt) {
+        const { p, sx, sy } = selectedPt;
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function findStationAtScreenPoint(mx, my) {
+      const container = document.getElementById('mapContainer');
+      const rect = container.getBoundingClientRect();
+      const { scale: vbScale, offsetX, offsetY } = getSvgToScreenTransform(rect.width, rect.height);
+      const t = state.zoomTransform || d3.zoomIdentity;
+      const k = t.k;
+      const points = state.lastRenderedPoints || [];
+
+      const maxDistSq = 12 * 12;
+      let best = null;
+      let bestDistSq = maxDistSq;
+
+      for (let i = points.length - 1; i >= 0; i--) {
+        const p = points[i];
+        const sx = (p.px * k + t.x) * vbScale + offsetX;
+        const sy = (p.py * k + t.y) * vbScale + offsetY;
+        const dx = sx - mx;
+        const dy = sy - my;
+        const dSq = dx * dx + dy * dy;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          best = p;
+        }
+      }
+      return best;
+    }
+
+    function setupCanvasHitTesting() {
+      const svgEl = document.getElementById('usMapSvg');
+      const container = document.getElementById('mapContainer');
       const tooltip = document.getElementById('mapTooltip');
-      const mapContainer = document.getElementById('mapContainer');
 
-      // Cap rendered SVG pins at 1,500 for smooth 60fps zoom/pan if user imports 85k stations
-      const renderSlice = filtered.slice(0, 1500);
-      const projected = renderSlice
-        .map(s => {
-          const coords = state.projection([s.lon, s.lat]);
-          return coords ? { ...s, x: coords[0], y: coords[1] } : null;
-        })
-        .filter(Boolean);
-
-      const groups = pinsLayer
-        .selectAll('g.station-pin')
-        .data(projected, d => d.id)
-        .join(enter => {
-          const g = enter.append('g').attr('class', 'station-pin');
-          g.append('circle').attr('class', 'pulse-circle');
-          g.append('circle').attr('class', 'selection-ring');
-          g.append('circle').attr('class', 'pin-dot');
-          return g;
-        });
-
-      groups.attr('transform', d => `translate(${d.x},${d.y})`);
-
-      groups.select('.pulse-circle')
-        .attr('class', d => d.isNew ? 'pulse-circle pulse-ring' : 'pulse-circle')
-        .attr('r', 8)
-        .attr('fill', 'none')
-        .attr('stroke', '#10b981')
-        .attr('stroke-width', 2)
-        .style('display', d => d.isNew ? 'block' : 'none');
-
-      groups.select('.selection-ring')
-        .attr('r', 11)
-        .attr('fill', 'none')
-        .attr('stroke', '#0f172a')
-        .attr('stroke-width', 2)
-        .style('display', d => state.selectedId === d.id ? 'block' : 'none');
-
-      const pinRadius = projected.length > 300 ? 3.5 : 5.5;
-      groups.select('.pin-dot')
-        .attr('r', d => d.maxKw >= 150 ? pinRadius + 1 : pinRadius)
-        .attr('fill', d => getNetworkColor(d.network))
-        .attr('stroke', '#ffffff')
-        .attr('stroke-width', projected.length > 300 ? 0.8 : 1.5);
-
-      groups
-        .on('mouseenter', (event, d) => {
-          const rect = mapContainer.getBoundingClientRect();
-          tooltip.innerHTML = `<div class="font-semibold">${d.name}</div><div class="text-slate-300">${d.city}, ${d.state} · ${d.network}</div>`;
-          tooltip.style.left = `${Math.min(event.clientX - rect.left + 12, rect.width - 210)}px`;
-          tooltip.style.top = `${Math.max(event.clientY - rect.top - 42, 8)}px`;
+      svgEl.addEventListener('mousemove', (event) => {
+        const rect = container.getBoundingClientRect();
+        const mx = event.clientX - rect.left;
+        const my = event.clientY - rect.top;
+        const hit = findStationAtScreenPoint(mx, my);
+        if (hit) {
+          svgEl.style.cursor = 'pointer';
+          tooltip.innerHTML = `<div class="font-semibold">${hit.name}</div><div class="text-slate-300">${hit.city}, ${hit.state} · ${hit.network}</div>`;
+          tooltip.style.left = `${Math.min(mx + 12, rect.width - 210)}px`;
+          tooltip.style.top = `${Math.max(my - 42, 8)}px`;
           tooltip.classList.remove('hidden');
-        })
-        .on('mouseleave', () => tooltip.classList.add('hidden'))
-        .on('click', (event, d) => {
-          event.stopPropagation();
-          selectStation(d.id);
-        });
+        } else {
+          svgEl.style.cursor = 'grab';
+          tooltip.classList.add('hidden');
+        }
+      });
+
+      svgEl.addEventListener('mouseleave', () => {
+        tooltip.classList.add('hidden');
+      });
+
+      svgEl.addEventListener('click', (event) => {
+        const rect = container.getBoundingClientRect();
+        const hit = findStationAtScreenPoint(event.clientX - rect.left, event.clientY - rect.top);
+        if (hit) selectStation(hit.id);
+      });
+    }
+
+    function renderMapPins(filtered) {
+      if (!state.projection) return;
+      const pts = [];
+      for (let i = 0; i < filtered.length; i++) {
+        const s = filtered[i];
+        if (s._px === undefined) {
+          const c = state.projection([s.lon, s.lat]);
+          s._px = c ? c[0] : null;
+          s._py = c ? c[1] : null;
+        }
+        if (s._px !== null) {
+          pts.push({
+            id: s.id,
+            name: s.name,
+            city: s.city,
+            state: s.state,
+            network: s.network,
+            maxKw: s.maxKw,
+            isNew: s.isNew,
+            color: getNetworkColor(s.network),
+            px: s._px,
+            py: s._py
+          });
+        }
+      }
+      state.lastRenderedPoints = pts;
+      const badge = document.getElementById('mapPinCountBadge');
+      if (badge) {
+        badge.textContent = `Showing all ${pts.length.toLocaleString()} pins`;
+      }
+      drawPinsCanvas();
     }
 
     // --- Live NREL AFDC Fetch ---
