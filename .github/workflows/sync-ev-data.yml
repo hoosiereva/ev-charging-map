@@ -26,7 +26,7 @@ jobs:
           NREL_API_KEY: ${{ secrets.NREL_API_KEY }}
           OCM_API_KEY: ${{ secrets.OCM_API_KEY }}
         run: |
-          python3 build_ev_dataset.py --out-dir ./dist
+          python3 build_ev_dataset.py --out-dir ./dist --skip-osm
 
       - name: Commit updated dataset and manifest
         run: |
