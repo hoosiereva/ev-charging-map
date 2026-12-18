@@ -103,6 +103,7 @@ def fetch_nrel(api_key: str, state: Optional[str] = None) -> List[Dict]:
             "address": (r.get("street_address") or "").strip(),
             "city": (r.get("city") or "").strip(),
             "state": (r.get("state") or "").strip(),
+            "zip": str(r.get("zip") or "").strip()[:10],
             "lat": float(lat),
             "lon": float(lon),
             "network": (r.get("ev_network") or "Non-Networked").strip(),
@@ -159,6 +160,7 @@ def fetch_ocm(api_key: str, max_results: int = 10000) -> List[Dict]:
             "address": (addr.get("AddressLine1") or "").strip(),
             "city": (addr.get("Town") or "").strip(),
             "state": (addr.get("StateOrProvince") or "").strip(),
+            "zip": str(addr.get("Postcode") or "").strip()[:10],
             "lat": float(lat),
             "lon": float(lon),
             "network": "Open Charge Map",
@@ -216,6 +218,7 @@ def fetch_osm_sample(state_abbr: Optional[str] = None) -> List[Dict]:
             "address": tags.get("addr:street") or "",
             "city": tags.get("addr:city") or "",
             "state": tags.get("addr:state") or (state_abbr or ""),
+            "zip": str(tags.get("addr:postcode") or "").strip()[:10],
             "lat": float(lat),
             "lon": float(lon),
             "network": tags.get("operator") or tags.get("network") or "Community / OSM",
@@ -281,6 +284,7 @@ def write_sqlite(stations: List[Dict], db_path: str) -> None:
             address TEXT,
             city TEXT,
             state TEXT,
+            zip TEXT,
             lat REAL NOT NULL,
             lon REAL NOT NULL,
             network TEXT,
@@ -300,11 +304,11 @@ def write_sqlite(stations: List[Dict], db_path: str) -> None:
     for st in stations:
         cur.execute(
             """
-            INSERT INTO stations (id, source, name, address, city, state, lat, lon, network, connectors, max_kw, ports_total, hours, updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO stations (id, source, name, address, city, state, zip, lat, lon, network, connectors, max_kw, ports_total, hours, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                st["id"], st["source"], st["name"], st["address"], st["city"], st["state"],
+                st["id"], st["source"], st["name"], st["address"], st["city"], st["state"], st.get("zip", ""),
                 st["lat"], st["lon"], st["network"], ",".join(st["connectors"]),
                 st["max_kw"], st["ports_total"], st["hours"], st["updated"],
             ),
@@ -336,12 +340,34 @@ def main() -> int:
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
-    nrel_key = os.environ.get("NREL_API_KEY", "DEMO_KEY")
-    ocm_key = os.environ.get("OCM_API_KEY", "")
+    nrel_key = (os.environ.get("NREL_API_KEY") or "").strip() or "DEMO_KEY"
+    ocm_key = (os.environ.get("OCM_API_KEY") or "").strip()
 
-    nrel_stations = fetch_nrel(nrel_key, state=args.state)
-    ocm_stations = fetch_ocm(ocm_key)
-    osm_stations = [] if args.skip_osm else fetch_osm_sample(state_abbr=args.state)
+    try:
+        nrel_stations = fetch_nrel(nrel_key, state=args.state)
+    except Exception as exc:
+        print(f"[NREL] Warning: fetch failed ({exc}). Continuing with other sources.")
+        nrel_stations = []
+
+    try:
+        ocm_stations = fetch_ocm(ocm_key)
+    except Exception as exc:
+        print(f"[OCM] Warning: fetch failed ({exc}). Continuing with other sources.")
+        ocm_stations = []
+
+    if args.skip_osm:
+        print("[OSM] Skipped (--skip-osm).")
+        osm_stations = []
+    else:
+        try:
+            osm_stations = fetch_osm_sample(state_abbr=args.state)
+        except Exception as exc:
+            print(f"[OSM] Warning: Overpass fetch failed ({exc}). Continuing without OSM.")
+            osm_stations = []
+
+    if not (nrel_stations or ocm_stations or osm_stations):
+        print("[ERROR] All data sources failed; no stations fetched.", file=sys.stderr)
+        return 1
 
     merged = deduplicate_stations([nrel_stations, ocm_stations, osm_stations])
 
@@ -359,6 +385,7 @@ def main() -> int:
             "street_address": s["address"],
             "city": s["city"],
             "state": s["state"],
+            "zip": s.get("zip", ""),
             "latitude": s["lat"],
             "longitude": s["lon"],
             "ev_network": s["network"],

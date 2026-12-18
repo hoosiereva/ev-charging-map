@@ -220,7 +220,7 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-center">
         <div class="relative lg:col-span-2">
           <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-          <input id="searchInput" type="text" placeholder="Search city, state, or station..." class="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500" />
+          <input id="searchInput" type="text" placeholder="Search city, state, ZIP, or station..." class="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500" />
         </div>
 
         <select id="networkFilter" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
@@ -521,6 +521,7 @@
         address: raw.street_address || '',
         city: raw.city || '',
         state: raw.state || '',
+        zip: String(raw.zip || raw.postcode || raw.postal_code || '').trim(),
         lat,
         lon,
         network,
@@ -566,6 +567,7 @@
       const iAddr = idx(['street_address']);
       const iCity = idx(['city']);
       const iState = idx(['state']);
+      const iZip = idx(['zip', 'postal_code', 'postcode']);
       const iLat = idx(['latitude']);
       const iLon = idx(['longitude']);
       const iNet = idx(['ev_network']);
@@ -586,6 +588,7 @@
           street_address: iAddr >= 0 ? cols[iAddr] : '',
           city: iCity >= 0 ? cols[iCity] : '',
           state: iState >= 0 ? cols[iState] : '',
+          zip: iZip >= 0 ? cols[iZip] : '',
           latitude: iLat >= 0 ? cols[iLat] : '',
           longitude: iLon >= 0 ? cols[iLon] : '',
           ev_network: iNet >= 0 ? cols[iNet] : 'Non-Networked',
@@ -616,12 +619,44 @@
       if (Array.from(sel.options).some(o => o.value === current)) sel.value = current;
     }
 
+    const US_STATE_NAMES = {
+      AL: 'alabama', AK: 'alaska', AZ: 'arizona', AR: 'arkansas', CA: 'california',
+      CO: 'colorado', CT: 'connecticut', DE: 'delaware', DC: 'district of columbia',
+      FL: 'florida', GA: 'georgia', HI: 'hawaii', ID: 'idaho', IL: 'illinois',
+      IN: 'indiana', IA: 'iowa', KS: 'kansas', KY: 'kentucky', LA: 'louisiana',
+      ME: 'maine', MD: 'maryland', MA: 'massachusetts', MI: 'michigan', MN: 'minnesota',
+      MS: 'mississippi', MO: 'missouri', MT: 'montana', NE: 'nebraska', NV: 'nevada',
+      NH: 'new hampshire', NJ: 'new jersey', NM: 'new mexico', NY: 'new york',
+      NC: 'north carolina', ND: 'north dakota', OH: 'ohio', OK: 'oklahoma', OR: 'oregon',
+      PA: 'pennsylvania', RI: 'rhode island', SC: 'south carolina', SD: 'south dakota',
+      TN: 'tennessee', TX: 'texas', UT: 'utah', VT: 'vermont', VA: 'virginia',
+      WA: 'washington', WV: 'west virginia', WI: 'wisconsin', WY: 'wyoming',
+      PR: 'puerto rico'
+    };
+
     function getFilteredStations() {
-      const q = state.filters.search.trim().toLowerCase();
+      const rawQ = state.filters.search.trim();
+      const cleanQ = rawQ.toLowerCase().replace(/[,]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const tokens = cleanQ ? cleanQ.split(' ').filter(Boolean) : [];
+      const exactStateCode = US_STATE_NAMES[rawQ.toUpperCase()] ? rawQ.toUpperCase() : null;
+
       return state.stations.filter(s => {
-        if (q) {
-          const hay = `${s.name} ${s.city} ${s.state} ${s.address} ${s.network}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+        if (tokens.length > 0) {
+          const stCode = (s.state || '').toUpperCase();
+          const stFull = US_STATE_NAMES[stCode] || '';
+          if (exactStateCode && stCode === exactStateCode) {
+            // Exact 2-letter state search matches everything in that state
+          } else {
+            const zipStr = (s.zip || '').toLowerCase();
+            const hayWords = `${s.name} ${s.city} ${stCode} ${stFull} ${zipStr} ${s.address} ${s.network}`.toLowerCase();
+            const allMatch = tokens.every(tok => {
+              if (/^[a-z]{2}$/.test(tok) && US_STATE_NAMES[tok.toUpperCase()]) {
+                return stCode === tok.toUpperCase() || hayWords.includes(` ${tok} `);
+              }
+              return hayWords.includes(tok);
+            });
+            if (!allMatch) return false;
+          }
         }
         if (state.filters.network !== 'all' && s.network !== state.filters.network) return false;
         if (state.filters.connector !== 'all' && !s.connectors.includes(state.filters.connector)) return false;
@@ -738,7 +773,7 @@
               <h2 class="text-base font-bold text-slate-900">${s.name}</h2>
               <span class="text-xs font-medium px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700">${s.network}</span>
             </div>
-            <p class="text-xs text-slate-600 mt-1">${s.address}, ${s.city}, ${s.state} · <span class="font-mono text-slate-500">${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}</span></p>
+            <p class="text-xs text-slate-600 mt-1">${s.address}, ${s.city}, ${s.state}${s.zip ? ` ${s.zip}` : ''} · <span class="font-mono text-slate-500">${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}</span></p>
           </div>
           <button type="button" data-fav-detail="${s.id}" class="detail-fav-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors self-start sm:self-auto ${isFav ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'}">
             <span>${isFav ? 'Saved Offline' : 'Save Station'}</span>
