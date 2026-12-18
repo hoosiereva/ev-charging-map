@@ -359,7 +359,7 @@
     const state = {
       isOnline: true,
       dbVersion: BASELINE_VERSION,
-      manifestUrl: '',
+      manifestUrl: 'https://hoosiereva.github.io/ev-charging-map/dist/manifest.json',
       manifestSha: '',
       autoSyncOnLoad: true,
       lastSynced: 'Dec 1, 2026 · 08:00',
@@ -1187,7 +1187,7 @@
         const remoteSha = manifest.files?.json?.sha256 || '';
         const remoteVer = manifest.version || 'remote';
 
-        if (remoteSha && remoteSha === state.manifestSha) {
+        if (remoteSha && remoteSha === state.manifestSha && state.stations.length > 25) {
           if (!silent) showToast(`Already up to date (${remoteVer}).`);
           return true;
         }
@@ -1294,6 +1294,7 @@
 
     async function resetDemoCache() {
       state.dbVersion = BASELINE_VERSION;
+      state.manifestSha = '';
       state.dataSource = 'Sample Baseline';
       state.lastSynced = 'Dec 1, 2026 · 08:00';
       state.stations = BASELINE_STATIONS.map(s => ({ ...s }));
@@ -1344,6 +1345,7 @@
       document.getElementById('autoSyncCheckbox').checked = state.autoSyncOnLoad;
       document.getElementById('saveManifestSyncBtn').addEventListener('click', async () => {
         state.manifestUrl = document.getElementById('manifestUrlInput').value.trim();
+        state.manifestSha = '';
         state.autoSyncOnLoad = document.getElementById('autoSyncCheckbox').checked;
         savePrefs();
         if (!state.manifestUrl) {
