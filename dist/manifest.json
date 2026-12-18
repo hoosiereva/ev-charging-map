@@ -1,0 +1,22 @@
+{
+  "version": "v2026.12.18",
+  "generated_at_utc": "2026-12-18T17:11:12.651976+00:00",
+  "station_count": 56594,
+  "sources": {
+    "nrel_afdc": 85075,
+    "open_charge_map": 10000,
+    "openstreetmap": 0
+  },
+  "files": {
+    "sqlite": {
+      "filename": "ev_stations_us.sqlite",
+      "bytes": 13361152,
+      "sha256": "de703639ed2462fe8e7a07551d48b7a6ea12f1ba10c726a2cf73854567918c6a"
+    },
+    "json": {
+      "filename": "ev_stations_us.json",
+      "bytes": 20409223,
+      "sha256": "43e90695f637aeb018beeca766d75723e663f7028d853bc7d79e826fcacd104a"
+    }
+  }
+}
