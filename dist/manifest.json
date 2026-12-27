@@ -1,22 +1,22 @@
 {
-  "version": "v2026.12.20",
-  "generated_at_utc": "2026-12-20T03:39:23.245637+00:00",
-  "station_count": 56541,
+  "version": "v2026.12.27",
+  "generated_at_utc": "2026-12-27T03:47:44.567787+00:00",
+  "station_count": 56567,
   "sources": {
-    "nrel_afdc": 85006,
+    "nrel_afdc": 85039,
     "open_charge_map": 10000,
     "openstreetmap": 0
   },
   "files": {
     "sqlite": {
       "filename": "ev_stations_us.sqlite",
-      "bytes": 13729792,
-      "sha256": "a3482cb0b60812223e1f89f6d8dfed58ea671a1385287d99d59bc110a47c2232"
+      "bytes": 13754368,
+      "sha256": "62d7658f7f47cd38ae0c27ef6c9c5ca7192555b1857c2e691adf904e19c496e8"
     },
     "json": {
       "filename": "ev_stations_us.json",
-      "bytes": 21183650,
-      "sha256": "b5b52c4667be454ed9c8313b0c3b400678717c787ef6892c7a97bb0cbf45edb7"
+      "bytes": 21195357,
+      "sha256": "e53a8e8f9dd2dc0cdda25edc7f68ad9b02ed60bb84189afbe246855ae3207701"
     }
   }
 }
